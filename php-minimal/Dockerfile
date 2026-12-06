@@ -7,16 +7,11 @@
 # binary and any extensions built here work on both musl and glibc systems.
 #
 # Build:
-#   # First build musl-build-env:
-#   docker build --platform=linux/arm64 -t musl-build-env:latest ../musl-build-env
-#
-#   # Then build this image:
 #   docker build \
-#     --build-arg BUILD_ENV_IMAGE=musl-build-env:latest \
-#     --build-arg PHP_VERSION=8.4.6 \
-#     -t php-minimal:8.4-aarch64 .
+#     --build-arg PHP_VERSION=8.6.0 \
+#     -t php-minimal:8.6 .
 
-ARG BUILD_ENV_IMAGE=musl-build-env:latest
+ARG BUILD_ENV_IMAGE=ghcr.io/cataphract/musl-build-env:1.1.1
 FROM ${BUILD_ENV_IMAGE}
 
 ARG PHP_VERSION=8.4.6
@@ -51,7 +46,9 @@ RUN wget -q "https://www.php.net/distributions/php-${PHP_VERSION}.tar.gz" && \
 # Teach PHP's bundled libtool to retain Clang's absolute compiler-rt archives
 # when it reconstructs C++ links with -nostdlib. This backports the upstream fix:
 # https://git.savannah.gnu.org/cgit/libtool.git/commit/?id=52f78952b9ceb46a8c95a98cd0258fe4b23ce3c1
-COPY libtool-clang-rt-static-archives.patch /tmp/
+# PHP 8.6 bundles libtool 2.5, which needs its own variant of the patch.
+COPY libtool-clang-rt-static-archives.patch \
+     libtool-2.5-clang-rt-static-archives.patch /tmp/
 
 # PHP through 8.2 discards caller-provided LDFLAGS before constructing the
 # program link command. Backport the PHP 8.3 fix so sanitizer runtimes and their
@@ -76,10 +73,13 @@ COPY php-7.0-builtin-offsetof.patch /tmp/
 # PHP 8.0 and 8.1 patches:
 #   - streams/cast.c: same COOKIE_SEEKER_USES_OFF64_T issue as PHP 7.x.
 RUN \
-    patch -d "php-${PHP_VERSION}" -p1 \
-        < /tmp/libtool-clang-rt-static-archives.patch && \
     VER_MAJOR=$(echo "${PHP_VERSION}" | cut -d. -f1) && \
     VER_MINOR=$(echo "${PHP_VERSION}" | cut -d. -f2) && \
+    case "${VER_MAJOR}.${VER_MINOR}" in \
+        8.6) LIBTOOL_PATCH=libtool-2.5-clang-rt-static-archives.patch ;; \
+        *)   LIBTOOL_PATCH=libtool-clang-rt-static-archives.patch ;; \
+    esac && \
+    patch -d "php-${PHP_VERSION}" -p1 < "/tmp/${LIBTOOL_PATCH}" && \
     if [ "${VER_MAJOR}" -lt 8 ] || \
        { [ "${VER_MAJOR}" -eq 8 ] && [ "${VER_MINOR}" -le 2 ]; }; then \
         patch -d "php-${PHP_VERSION}" -p1 \
@@ -90,6 +90,7 @@ RUN \
             < /tmp/php-7.0-builtin-offsetof.patch; \
     fi && \
     rm /tmp/libtool-clang-rt-static-archives.patch \
+       /tmp/libtool-2.5-clang-rt-static-archives.patch \
        /tmp/php-preserve-ldflags.patch \
        /tmp/php-7.0-builtin-offsetof.patch && \
     if [ "${VER_MAJOR}" = "7" ]; then \
